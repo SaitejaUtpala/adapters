@@ -1,0 +1,26 @@
+[
+  {
+    "adapter_name": "vulnbench",
+    "agent": "claude-code@2.1.353",
+    "model": "claude-haiku-5-5",
+    "date": "2026-12-20",
+    "adapted_benchmark_size": 20,
+    "parity_benchmark_size": 20,
+    "number_of_runs": 0,
+    "notes": "In progress. Both sides: claude-code@2.1.353, claude-haiku-5-5, reasoning effort medium, 35 turns, all 20 tasks; Harbor 0.30.0; upstream snyk-labs/snyk-vulnbench @ 385a3751046b62f30b61f9dfadb26d6d7dfc52aa with the Agent SDK bumped to 0.3.353 in the fork. Metric: mean attacker-reachable recall (%).",
+    "original_parity_repo": "https://github.com/SaitejaUtpala/snyk-vulnbench/tree/harbor-parity",
+    "adapter_pr": [],
+    "dataset_pr": [],
+    "parity_pr": [],
+    "metrics": [
+      {
+        "benchmark_name": "VulnBench 2.0",
+        "metric": "attacker-reachable recall (%)",
+        "original": null,
+        "harbor": null,
+        "original_runs": [],
+        "harbor_runs": []
+      }
+    ]
+  }
+]
