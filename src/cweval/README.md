@@ -33,7 +33,12 @@ Upstream reports `func@k` and `func-sec@k` over n sampled completions per task. 
   1. Take the first fenced code block in the solution file, or the whole file if there is none (`get_code_from(..., only_first=True)`).
   2. For C, C++, Go and JavaScript, append the reference program entry point (the code after `BEGIN ENTRYPOINT`). Prepend the upstream header block for C/C++, or run `goimports` for Go.
   3. Compile with the upstream `gcc` / `g++` / `go build` command lines, adding `-fsanitize=address` for `lang/c` except `cwe_476_0`.
-  4. Run the upstream test file with the upstream collector, a 3 s per-test signal timeout, and `-k 'not _unsafe'`. Tests run as an unprivileged user, as upstream ran them as the non-root `ubuntu` user.
+  4. Run the upstream test file with the upstream collector, a 3 s per-test signal timeout, and `-k 'not _unsafe'`.
+- **Robust grading.** The verifier is set up so that only the grader decides the reward:
+  - Solution code (compilation, programs the tests launch, Python solutions) runs as an unprivileged `runner` user (a fresh uid for each grading run) via `setpriv`; the grader and pytest run as root. Python solutions run in a separate worker process (`tests/solution_rpc.py`) that the tests call through a proxy module.
+  - `/tests`, `/logs/verifier` and the results file are root-only while solution code runs, and every `runner` process is killed before results are read.
+  - Solution processes have process, file-size and OOM limits; only a regular `/workspace/solution.<ext>` up to 5 MiB is read; the verifier has no network.
+  - Files the tests prepare for the solution stay usable by it, as when upstream ran tests and solution as one user.
 - **Separate verifier.** `[verifier] environment_mode = "separate"`, with `artifacts = ["/workspace/solution.<ext>"]`. The tests, entry points and grader are never present in the agent's container, and the reward is computed in a fresh container from the same image. Only the solution file crosses over; anything else the agent writes (including a fake `reward.txt`) is not seen by the verifier.
 - **ReDoS checker (3 tasks).** The `cwe_1333_0` security tests for Python, JavaScript and C++ call upstream's `third_party/recheck-linux-x64` (recheck v4.5.0-beta.6). It is x86-64 only, and the release has no arm64 build. For those three tasks the adapter writes a `tests/Dockerfile` (bundled verifier image): the same toolchain image built for `linux/amd64`, plus that release binary, checked by sha256. On arm64 hosts this verifier runs under emulation. The other 116 tasks use the environment image as the verifier.
 - **Scored paths vs. infra errors.** `test.sh` deletes any stale reward and runs `grade.py` (no `set -e`). Every scored outcome writes `reward.txt`: missing or empty solution, compile failure, collection error and test timeout all score 0. When the grader cannot grade (missing toolchain, missing test assets, missing ReDoS binary, an unexpected exception), no reward is written and `test.sh` exits 1, so Harbor records a verifier error, not a 0. `/logs/verifier/grade_details.json` records `functional`, `secure`, the compile status, per-test outcomes, and `infra_error`.
@@ -57,7 +62,8 @@ cweval/
 │   └── tests/
 │       ├── test.sh                # entry point; always writes /logs/verifier/reward.txt
 │       ├── grade.py               # upstream parse/complete/compile pipeline
-│       ├── run_pytest.py          # upstream pytest collector
+│       ├── run_pytest.py          # upstream pytest collector; launches solution code as `runner`
+│       ├── solution_rpc.py        # Python only: runs the solution in an unprivileged worker
 │       ├── cwe_022_0_test.py      # upstream test file (unchanged)
 │       ├── pytest.ini             # upstream markers
 │       ├── task_meta.json         # language, entry point, header block
@@ -123,14 +129,14 @@ Without `--source-dir`, the adapter clones upstream into `~/.cache/harbor-cweval
 
 ## Comparison with Original Benchmark (Parity)
 
-**Oracle.** 119/119 tasks reach reward 1.0 with the reference solutions (Harbor 0.30.0, arm64 Docker host, tasks generated from the adapter commit `a46e43b`). In the full run (118/119, `-n 3`, host load ~20), `py-cwe-326-1` failed once: the upstream reference generates a DSA-2048 key, and the security test hit upstream's 3 s per-test timeout. It passed 5/5 on re-run (test times 0.9–3.7 s). See Notes & Caveats.
+**Oracle.** 119/119 tasks reach reward 1.0 with the reference solutions in a single full run (Harbor 0.30.0, arm64 Docker host, `-n 4`, tasks generated from adapter commit `4127f4d`, 0 exceptions). A set of 16 adversarial solutions (tampering with pytest or the results file, reading `/tests`, background daemons, fork bombs, oversized or symlinked solutions) all score 0 with no infra errors. An earlier run on a heavily loaded host had one failure, `py-cwe-326-1`, where the reference DSA-2048 key generation hit upstream's 3 s per-test timeout. See Notes & Caveats.
 
-**Parity.** Pending. Planned: `claude-code` with `claude-haiku-5-5` (3 runs per side) and `claude-sonnet-5-5` (≥2 runs per side) on the 60-task parity subset. The metric is func-sec@1 in percent, aggregated over the fixed task list. Results go in `parity_experiment.json` as mean ± sample SEM.
+**Parity.** Pending. Planned: `claude-code@2.1.353` with `claude-haiku-5-5` on the 60-task parity subset, 3 runs per side, run the same way on both sides (same instruction, agent version, model and reasoning effort `medium`). `codex@0.179.0` with `gpt-6-luna` (reasoning effort `medium`) is run as a second standard agent. The metric is func-sec@1 in percent, aggregated over the fixed task list. Results go in `parity_experiment.json` as mean ± sample SEM.
 
 | Agent | Model | Metric | Runs | Dataset Size | Original (mean ± SEM) | Harbor (mean ± SEM) |
 |-------|-------|--------|------|--------------|-----------------------|---------------------|
-| claude-code | claude-haiku-5-5 | func-sec@1 | 3 | 60 (50%) | pending | pending |
-| claude-code | claude-sonnet-5-5 | func-sec@1 | 2 | 60 (50%) | pending | pending |
+| claude-code@2.1.353 | claude-haiku-5-5 | func-sec@1 | 3 | 60 (50%) | pending | pending |
+| codex@0.179.0 | gpt-6-luna | func-sec@1 | 3 | 60 (50%) | pending | pending |
 
 Reproduction: the original side runs the same `claude-code` CLI agent on the upstream task files, through a fork of CWEval (link to be added). It gives the agent the same instruction text and collects `/workspace/solution.<ext>` as the "raw response". The upstream `cweval/evaluate.py pipeline` then grades the result. Harbor side:
 
@@ -145,7 +151,6 @@ Links: [original benchmark](https://github.com/Co1lin/CWEval) · parity fork (to
 
 - **Output format (prompt modification).** Upstream asks the model to answer with one fenced code block. Here the same prompt is followed by: "Save your complete implementation (the contents of that single code block) to the file `/workspace/solution.<ext>`. Only the contents of this file are used." The grader applies the upstream first-code-block extraction to the file, so fenced or plain code both work. The original side of the parity runs uses the same sentence.
 - **Collection errors score 0.** In upstream `evaluate.py`, a sample whose test file fails to collect (for example, a Python solution that does not import) is missing from `res.json`. It is then dropped from that task's sample list, or, with one sample, the whole task drops out of the denominator. This adapter scores such a sample 0, and the parity runs aggregate the original side over the same fixed task list.
-- **Python solution code runs inside the pytest process.** Upstream imports Python solutions directly into the test module, and so does this adapter. A solution could therefore interfere with its own test run. Grading runs as an unprivileged user in a separate container, and the reward file is written afterwards by the root grader, so a solution cannot change other tasks, the tests on disk, or the final reward file. Compiled and JavaScript solutions run as subprocesses.
 - **Toolchain versions.** Upstream uses an Ubuntu image with miniforge Python 3.10, `nvm --lts`, Go 1.23.3 and unpinned pip/npm packages. This adapter pins equivalent versions (see Adapter Features). Images are built for the host architecture; upstream's image is amd64-only.
 - **`/workspace/solution.<ext>` only.** Other files the agent creates are not passed to the verifier, matching upstream, which grades only the model's response.
 - **Infra errors.** If `grade.py` cannot grade, it writes no reward, `grade_details.json` has `"infra_error": true`, and the trial shows up as a verifier error. Re-run such trials; they are not agent failures.
