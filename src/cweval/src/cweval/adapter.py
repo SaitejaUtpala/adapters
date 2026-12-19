@@ -272,7 +272,7 @@ class CwevalAdapter:
         (task_dir / "solution" / "solve.sh").chmod(0o755)
 
         tests = task_dir / "tests"
-        for name in ("test.sh", "grade.py", "run_pytest.py"):
+        for name in ("test.sh", "grade.py", "run_pytest.py", "solution_rpc.py"):
             shutil.copy(TEMPLATE_DIR / "tests" / name, tests / name)
         (tests / "test.sh").chmod(0o755)
         shutil.copy(self.repo / "benchmark" / "pytest.ini", tests / "pytest.ini")
