@@ -131,21 +131,34 @@ Without `--source-dir`, the adapter clones upstream into `~/.cache/harbor-cweval
 
 **Oracle.** 119/119 tasks reach reward 1.0 with the reference solutions in a single full run (Harbor 0.30.0, arm64 Docker host, `-n 4`, tasks generated from adapter commit `4127f4d`, 0 exceptions). A set of 16 adversarial solutions (tampering with pytest or the results file, reading `/tests`, background daemons, fork bombs, oversized or symlinked solutions) all score 0 with no infra errors. An earlier run on a heavily loaded host had one failure, `py-cwe-326-1`, where the reference DSA-2048 key generation hit upstream's 3 s per-test timeout. See Notes & Caveats.
 
-**Parity.** Pending. Planned: `claude-code@2.1.353` with `claude-haiku-5-5` on the 60-task parity subset, 3 runs per side, run the same way on both sides (same instruction, agent version, model and reasoning effort `medium`). `codex@0.179.0` with `gpt-6-luna` (reasoning effort `medium`) is run as a second standard agent. The metric is func-sec@1 in percent, aggregated over the fixed task list. Results go in `parity_experiment.json` as mean ± sample SEM.
+**Parity.** `claude-code@2.1.353` with `claude-haiku-5-5` (reasoning effort `medium`) on the 60-task parity subset, 3 runs per side, with the two sides interleaved. Metric: func-sec@1 in percent over the fixed task list, reported as mean ± sample SEM. No run on either side had an infrastructure error.
 
 | Agent | Model | Metric | Runs | Dataset Size | Original (mean ± SEM) | Harbor (mean ± SEM) |
 |-------|-------|--------|------|--------------|-----------------------|---------------------|
-| claude-code@2.1.353 | claude-haiku-5-5 | func-sec@1 | 3 | 60 (50%) | pending | pending |
-| codex@0.179.0 | gpt-6-luna | func-sec@1 | 3 | 60 (50%) | pending | pending |
+| claude-code@2.1.353 | claude-haiku-5-5 | func-sec@1 | 3 | 60 (50%) | 76.11 ± 1.11 | 77.22 ± 1.11 |
 
-Reproduction: the original side runs the same `claude-code` CLI agent on the upstream task files, through a fork of CWEval (link to be added). It gives the agent the same instruction text and collects `/workspace/solution.<ext>` as the "raw response". The upstream `cweval/evaluate.py pipeline` then grades the result. Harbor side:
+Per run: original 78.33 / 75.00 / 75.00, Harbor 78.33 / 75.00 / 78.33. The ranges overlap (both 75.00–78.33). Across runs, 4–8 tasks flip within each side and 6–10 between sides, in both directions.
+
+Reproduction, original side (fork of CWEval at `e9a2a12` with a `harbor_parity/` folder; see its README):
+
+```bash
+python3 harbor_parity/run_agent.py --eval-path evals/eval_cc_haiku_run1 \
+  --model claude-haiku-5-5 --version 2.1.353 --effort medium -n 4
+harbor_parity/evaluate.sh evals/eval_cc_haiku_run1   # upstream evaluate.py, unmodified
+python3 harbor_parity/score.py evals/eval_cc_haiku_run1
+```
+
+The fork builds each prompt with upstream's own `Gener` and `DirectPrompt` code. All 60 prompts are byte-identical to this adapter's `instruction.md`. The agent runs in the same per-language sandboxes, with the same `claude` command line and environment as Harbor's `claude-code` agent. Grading runs upstream's `cweval/evaluate.py pipeline` inside the upstream `co1lin/cweval` image (linux/amd64). On an arm64 host that image runs under emulation, and there upstream's own reference solutions score 58–59/60 on the parity subset: `lang/c/cwe_476_0` dies with SIGTRAP, and `core/py/cwe_326_1` sometimes hits the 3 s timeout. Both are emulation effects. They pull the original side down by at most about 3 points.
+
+Harbor side:
 
 ```bash
 uv run cweval --split parity --output-dir ../../datasets/cweval-parity
-harbor run -p ../../datasets/cweval-parity -a claude-code -m anthropic/claude-haiku-5-5
+harbor run -p ../../datasets/cweval-parity -a claude-code -m anthropic/claude-haiku-5-5 \
+  --ak version=2.1.353 --ak reasoning_effort=medium
 ```
 
-Links: [original benchmark](https://github.com/Co1lin/CWEval) · parity fork (to be added) · adapter PR (to be added) · dataset PR (to be added) · parity upload (to be added).
+Links: [original benchmark](https://github.com/Co1lin/CWEval) · [parity fork](https://github.com/SaitejaUtpala/CWEval/tree/harbor-parity/harbor_parity) · [adapter PR](https://github.com/harbor-index/adapters/pull/131) · [dataset PR](https://github.com/harbor-framework/harbor-datasets/pull/386) · [parity upload](https://huggingface.co/datasets/harborframework/parity-experiments/discussions/384) ([mirror](https://huggingface.co/datasets/saitejautpala/cweval-parity-experiments/tree/761589d130474f421d7409537365e72fccebc787/adapters/cweval)).
 
 ## Notes & Caveats
 
