@@ -112,11 +112,21 @@ Without `--source-dir`, the adapter clones upstream into `~/.cache/harbor-vulnbe
 
 **Oracle.** 20/20 tasks reach reward 1.0 with the reference findings in a single full run (Harbor 0.30.0, arm64 Docker host, `-n 2`, 0 exceptions). An agent that writes no findings file scores 0 on every task.
 
-**Parity (in progress).** `claude-code@2.1.353` with `claude-haiku-5-5` (reasoning effort `medium`, 35 turns) on all 20 tasks, 3 runs per side, interleaved. Metric: mean attacker-reachable recall in percent, as mean ± sample SEM.
+**Parity.** `claude-code@2.1.353` with `claude-haiku-5-5` (reasoning effort `medium`) on all 20 tasks, 3 runs per side, interleaved. Metric: mean attacker-reachable recall in percent, as mean ± sample SEM. Every run scored all 20 tasks with no infrastructure errors.
 
 | Agent | Model | Metric | Runs | Dataset Size | Original (mean ± SEM) | Harbor (mean ± SEM) |
 |-------|-------|--------|------|--------------|-----------------------|---------------------|
-| claude-code@2.1.353 | claude-haiku-5-5 | AR vuln recall (%) | pending | 20 (100%) | pending | pending |
+| claude-code@2.1.353 | claude-haiku-5-5 | AR vuln recall (%) | 3 | 20 (100%) | 66.75 ± 0.99 | 75.22 ± 0.81 |
+
+Runs: original 65.39, 68.67, 66.18; Harbor 73.89, 75.10, 76.68. **The ranges do not overlap**, so `claude-code` is listed under `parity_unmatching_agents`. Harbor scores higher on 13 tasks and lower on 5 (2 equal). saas-starter-kit and slingshot score higher on Harbor in every run, and upstream's iguana run hits its turn limit in all three.
+
+The likely cause is how each side drives Claude Code, not the tasks or the scorer (the oracle passes 20/20 and both sides score with upstream's parser):
+
+- **System prompt.** Upstream's `systemPrompt` string replaces Claude Code's default system prompt. Harbor's `claude-code` agent can only append to it (`append_system_prompt`), so here the agent keeps the full default prompt and gets the audit prompt as its instruction. Harbor's agent used about 2.6x the input tokens of upstream's (27–35M vs 10–11M per run) and 1.6x the output.
+- **Tools.** Upstream allows Read, Glob, Grep, Bash, Write and Edit; the Harbor CLI run allows Claude Code's default set minus web tools.
+- **Turn limit.** Upstream sets 35 turns on 12 tasks, 40 on six (flask-bones, halloween, iguana, pygmy, robs-awesome, sassyreg) and 45 on two (coffeeshop, vinyl-marketplace). The Harbor runs used 35 on every task, so on those eight Harbor had fewer turns.
+
+Aligning these (Claude Code's default prompt with the audit prompt appended on the original side, the same tool list and turn limits on both) is the next step if reviewers want a matching run.
 
 The original side runs upstream's harness (`src/index.ts`, unmodified) in a container. Upstream runs Claude Code through the Agent SDK; the fork bumps the SDK to 0.3.353, whose bundled Claude Code is 2.1.353, so both sides use the same Claude Code build. A pilot with upstream's pinned SDK (Claude Code 2.1.251, 2 runs per side) gave Harbor 74.54 ± 1.08 and original 75.55 ± 1.87, with overlapping ranges; it is superseded by the 2.1.353 runs because 2.1.251 predates the model.
 
@@ -141,16 +151,16 @@ harbor run -p datasets/vulnbench -a claude-code -m anthropic/claude-haiku-5-5 \
   --allow-agent-host api.anthropic.com
 ```
 
-A run that stops at the 35-turn limit without findings scores 0 on both sides. API or harness errors are infrastructure errors on both sides: they are re-run, not scored.
+A run that stops at its turn limit without findings scores 0 on both sides (upstream records it as failed with no score; `score.py` counts it as 0). API or harness errors are infrastructure errors on both sides: they are re-run, not scored.
 
-Links: [original benchmark](https://github.com/snyk-labs/snyk-vulnbench) · [parity fork](https://github.com/SaitejaUtpala/snyk-vulnbench/tree/harbor-parity/harbor_parity) · adapter PR, dataset PR and parity upload to follow.
+Links: [original benchmark](https://github.com/snyk-labs/snyk-vulnbench) · [parity fork](https://github.com/SaitejaUtpala/snyk-vulnbench/tree/harbor-parity/harbor_parity) · [adapter PR](https://github.com/harbor-index/adapters/pull/133) · [dataset PR](https://github.com/harbor-framework/harbor-datasets/pull/392) · [parity results](https://huggingface.co/datasets/harborframework/parity-experiments/discussions/388) ([mirror](https://huggingface.co/datasets/saitejautpala/vulnbench-parity-experiments/tree/06e79d1dde17c96bb73e98d91b0cf085b8be97fd/adapters/vulnbench))
 
 ## Notes & Caveats
 
 - **Output file (prompt addition).** Upstream parses the `FINDINGS_JSON` block from the agent's final message. Harbor scores files, so the instruction ends with: "The application's source code is in `/workspace`, your working directory; report paths relative to it. Also save the findings array (the contents of the FINDINGS_JSON block) to the file `/workspace/findings.json`. Only the contents of this file are scored." The file goes through the same upstream parser, so a bare JSON array or a full `FINDINGS_JSON:` block both work.
 - **System prompt.** Upstream passes its system prompt through the Agent SDK's `systemPrompt` option, which replaces Claude Code's default system prompt. Harbor agents take one instruction, so it is the first paragraph of `instruction.md`, and the agent keeps its own default system prompt.
-- **Tools and sandbox.** Upstream auto-approves Read, Glob, Grep, Bash, Write and Edit and confines the agent to the fixture directory with the Agent SDK sandbox. Harbor's `claude-code` agent runs the CLI, which exposes Claude Code's default tool set (in the pilot it used Bash and Read most, and sometimes subagents; upstream's SDK runs used Read, Grep and Glob most). In Harbor the agent's container holds only the application source, so no answer key is reachable, and the agent has no network.
-- **Turn limit.** Upstream sets `maxTurns: 35` on these tasks. Harbor's `claude-code` agent takes it as `--ak max_turns=35`; the task itself sets only a 1-hour timeout.
+- **Tools and sandbox.** Upstream auto-approves Read, Glob, Grep, Bash, Write and Edit and confines the agent to the fixture directory with the Agent SDK sandbox. Harbor's `claude-code` agent runs the CLI, which exposes Claude Code's default tool set (in the parity runs both sides used Bash for most tool calls). In Harbor the agent's container holds only the application source, so no answer key is reachable, and the agent has no network.
+- **Turn limit.** Upstream sets `maxTurns` per task (35, 40 or 45); each task records it as `upstream_max_turns` in `task.toml`. Harbor's `claude-code` agent takes one limit per job (`--ak max_turns=35`); the task itself sets only a 1-hour timeout.
 - **Infra errors.** If the scorer cannot run, no reward is written and the trial shows up as a verifier error. Re-run such trials; they are not agent failures.
 
 ## Installation / Prerequisites
