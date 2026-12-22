@@ -3,8 +3,15 @@
 Upstream evaluates MaritimeBench with OpenCompass: one chat completion per
 question through its ``OpenAISDK`` model, a single user message holding the
 rendered prompt, ``max_tokens=max_out_len``, ``n=1`` and the model's
-``temperature`` (unset, so the API default). The reply is then parsed with
-``parse_bracketed_answer``.
+``temperature`` (unset, so the API default) and the model's ``extra_body``. The
+reply is then parsed with ``parse_bracketed_answer``. OpenCompass treats a reply
+with empty content as a failed call: it retries and, if every attempt is empty,
+raises. This agent does the same, so such a question ends as an error, not a 0.
+
+Parity sets ``extra_body={"thinking": {"type": "disabled"}}`` on both sides
+(``--ak thinking=disabled``, the default here): with adaptive thinking on,
+claude-haiku-5-5 sometimes spends all of ``max_out_len`` thinking and returns
+no text.
 
 This agent makes the same request for a Harbor task. It recovers the upstream
 prompt from ``instruction.md`` and writes the raw reply to ``/app/answer.txt``,
@@ -14,9 +21,10 @@ Run with (from the adapters repository root):
 
     PYTHONPATH="$PWD/src/maritimebench:$PWD/src/maritimebench/src" harbor run \
         -p datasets/maritimebench \
-        --agent-import-path maritimebench_parity_agent:MaritimeBenchLLMAgent \
+        --agent maritimebench_parity_agent:MaritimeBenchLLMAgent \
         -m anthropic/claude-haiku-5-5 \
-        --ak api_base=https://api.anthropic.com/v1/ --ak api_key_env=ANTHROPIC_API_KEY
+        --ak api_base=https://api.anthropic.com/v1/ --ak api_key_env=ANTHROPIC_API_KEY \
+        --ak thinking=disabled
 
 Requires ``openai`` in Harbor's environment. The API key is read from the
 environment variable named by ``api_key_env`` (default ``OPENAI_API_KEY``).
@@ -61,6 +69,7 @@ class MaritimeBenchLLMAgent(BaseAgent):
         api_key_env: str = "OPENAI_API_KEY",
         max_out_len: int = MAX_OUT_LEN,
         retry: int = 4,
+        thinking: str | None = "disabled",
         **kwargs,
     ):
         super().__init__(logs_dir=logs_dir, model_name=model_name, **kwargs)
@@ -70,6 +79,12 @@ class MaritimeBenchLLMAgent(BaseAgent):
         self._api_key_env = api_key_env
         self._max_out_len = int(max_out_len)
         self._retry = int(retry)
+        # OpenCompass passes its model's extra_body through unchanged.
+        self._extra_body = (
+            {"thinking": {"type": thinking}}
+            if thinking and thinking.lower() != "none"
+            else None
+        )
 
     async def setup(self, environment: BaseEnvironment) -> None:
         return
@@ -89,22 +104,30 @@ class MaritimeBenchLLMAgent(BaseAgent):
             base_url=self._api_base,
             max_retries=self._retry,
         )
-        response = client.chat.completions.create(
-            model=self._model_id(),
-            max_tokens=self._max_out_len,
-            n=1,
-            temperature=None,
-            messages=[{"role": "user", "content": prompt}],
-            extra_body=None,
+        last = None
+        for _ in range(self._retry):
+            response = client.chat.completions.create(
+                model=self._model_id(),
+                max_tokens=self._max_out_len,
+                n=1,
+                temperature=None,
+                messages=[{"role": "user", "content": prompt}],
+                extra_body=self._extra_body,
+            )
+            last = response.model_dump()
+            if last["choices"][0]["message"]["content"]:
+                return last
+        finish = last["choices"][0].get("finish_reason") if last else None
+        raise RuntimeError(
+            f"empty reply after {self._retry} attempts (finish_reason={finish!r})"
         )
-        return response.model_dump()
 
     async def run(
         self, instruction: str, environment: BaseEnvironment, context: AgentContext
     ) -> None:
         prompt = parse_instruction(instruction)
         body = await asyncio.to_thread(self._complete, prompt)
-        content = body["choices"][0]["message"]["content"] or ""
+        content = body["choices"][0]["message"]["content"]
 
         with tempfile.TemporaryDirectory() as tmp:
             answer = Path(tmp) / "answer.txt"
@@ -120,6 +143,7 @@ class MaritimeBenchLLMAgent(BaseAgent):
                 {
                     "model": body.get("model"),
                     "finish_reason": body["choices"][0].get("finish_reason"),
+                    "extra_body": self._extra_body,
                     "usage": usage,
                     "prompt": prompt,
                     "content": content,

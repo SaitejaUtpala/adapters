@@ -40,5 +40,9 @@ models = [
         max_seq_len=8192,
         batch_size=8,
         retry=4,
+        # Adaptive thinking is on by default for this model and counts against
+        # max_out_len; on some questions it uses all of it and the reply has no
+        # text, which OpenCompass treats as a failed call. Off on both sides.
+        extra_body={"thinking": {"type": "disabled"}},
     )
 ]
